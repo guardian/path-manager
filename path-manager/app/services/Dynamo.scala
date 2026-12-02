@@ -11,24 +11,31 @@ object Dynamo extends AwsInstanceTags with Logging {
 
   val LOCAL_PORT = 10005
 
-  lazy val stage: String = readTag("Stage").getOrElse("DEV")
+  // The App tag distinguishes deployed Path Manager instances from build hosts.
+  private lazy val deployed = instanceId.exists(_ => readTag("App").contains("path-manager"))
+  private lazy val existingLocalStage =
+    if (deployed) None else sys.props.get("path-manager.local.existing-stage")
 
-  lazy val dynamoDb = new DynamoDB( instanceId match {
-    case Some(_) if readTag("App").contains("path-manager" /* therefore excludes TeamCity*/) =>
+  lazy val stage: String = existingLocalStage.getOrElse(readTag("Stage").getOrElse("DEV"))
+
+  lazy val dynamoDb = new DynamoDB(
+    if (deployed) {
       AmazonDynamoDBClientBuilder.standard().withRegion(AWS.region).build()
-
-    case _ => {
+    } else {
+      val region = if (existingLocalStage.isDefined) AWS.region else "local"
       val client = AmazonDynamoDBClientBuilder.standard()
         .withCredentials(new AWSStaticCredentialsProvider(new BasicAWSCredentials("local", "local")))
-        .withEndpointConfiguration(new EndpointConfiguration(s"http://localhost:$LOCAL_PORT", "local"))
+        .withEndpointConfiguration(new EndpointConfiguration(s"http://localhost:$LOCAL_PORT", region))
         .build()
 
-      createSequenceTableIfMissing(client)
-      initialiseSequences(client)
-      createPathsTableIfMissing(client)
+      if (existingLocalStage.isEmpty) {
+        createSequenceTableIfMissing(client)
+        initialiseSequences(client)
+        createPathsTableIfMissing(client)
+      }
       client
     }
-  })
+  )
 
   private lazy val sequenceTableName = s"$stage-pathManager-sequence"
   private lazy val pathsTableName = s"$stage-pathManager-paths"
@@ -100,4 +107,3 @@ object Dynamo extends AwsInstanceTags with Logging {
     }
   }
 }
-
