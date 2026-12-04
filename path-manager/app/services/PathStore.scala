@@ -46,7 +46,7 @@ object PathStore extends Logging {
           val pathRecord = PathRecord(path, id, CANONICAL_PATH_TYPE, system)
           val shortUrlPathRecord = PathRecord(ShortUrlEncoder.generateShortUrlPath(id), id, "short", system)
 
-          putPathItemAndAwaitIndexUpdate(pathRecord)
+          putPathItem(pathRecord)
           logger.debug(s"Adding new short url record for [$id]. short path[${shortUrlPathRecord.path }]")
           Dynamo.pathsTable.putItem(shortUrlPathRecord.asDynamoItem)
 
@@ -94,7 +94,7 @@ object PathStore extends Logging {
             }
           }
 
-          putPathItemAndAwaitIndexUpdate(proposedPathRecord)
+          putPathItem(proposedPathRecord)
 
           logger.debug(s"Registered path [${proposedPathRecord.path}] for id [$id] successfully")
           Right(List(proposedPathRecord, shortUrlPathRecord).groupBy(_.`type`))
@@ -120,7 +120,7 @@ object PathStore extends Logging {
           Left("path already in use")
         }
         case _ => {
-          putPathItemAndAwaitIndexUpdate(proposedAliasPathRecord)
+          putPathItem(proposedAliasPathRecord)
 
           logger.debug(s"Registered new $ALIAS_PATH_TYPE path [${proposedAliasPathRecord.path}] for id [$id] successfully")
           Right(List(proposedAliasPathRecord).groupBy(_.`type`))
@@ -165,7 +165,7 @@ object PathStore extends Logging {
                 .withReturnValues(ReturnValue.ALL_NEW) // this means we can call getItem below
               ).getItem
             )
-            putPathItemAndAwaitIndexUpdate(newCanonicalRecord) //TODO this and the update above should be a transaction (in case the latter fails)
+            putPathItem(newCanonicalRecord) //TODO this and the update above should be a transaction (in case the latter fails)
             List(newCanonicalRecord, resultingAliasRecord)
           } else {
             List(existingRecord)
@@ -230,7 +230,7 @@ object PathStore extends Logging {
               val newRecord = existingRecord.copy(path = newPath)
               logger.debug(s"Removing old path for item [$id]. old path[$existingPath] new path [$newPath]")
               Dynamo.pathsTable.deleteItem("path", existingPath)
-              putPathItemAndAwaitIndexUpdate(newRecord)
+              putPathItem(newRecord)
               newRecord
             } else {
               existingRecord
@@ -266,31 +266,6 @@ object PathStore extends Logging {
     paths.groupBy(_.`type`)
   }
 
-  def putPathItemAndAwaitIndexUpdate(record: PathRecord): Unit = {
-
+  private def putPathItem(record: PathRecord): Unit =
     Dynamo.pathsTable.putItem(record.asDynamoItem)
-
-    def waitForIndexUpdate(attempts: Int = 0): Boolean = {
-
-      if (attempts > 20) {
-        logger.warn(s"update to path [${record.path}] for id [${record.identifier}] has not propagated to secondary index after 20 checks")
-        false
-      } else {
-        val pathRecordsFromIndex = Dynamo.pathsTable.getIndex("id-index").query(new KeyAttribute("identifier", record.identifier), RangeKeyMatches.rangeKeyMatches("type", record.`type`)).asScala
-
-        val pathRecordFromIndex = pathRecordsFromIndex.map {
-          PathRecord(_)
-        }.headOption
-
-        pathRecordFromIndex match {
-          case Some(i) if (i.path == record.path) => true
-          case _ => {
-            Thread.sleep(50)
-            waitForIndexUpdate(attempts + 1)
-          }
-        }
-      }
-    }
-
-  }
 }

@@ -5,47 +5,126 @@ on:
   push:
     branches:
       - main
+
+permissions:
+  contents: read
+
+env:
+  PACKAGE_NAME: path-manager_0.1.0-SNAPSHOT_all.deb
+
 jobs:
-  CI:
+  build:
+    name: Build release package
     runs-on: ubuntu-latest
-
-    permissions:
-      # Allow GitHub to request an OIDC JWT ID token, for exchange with `aws-actions/configure-aws-credentials`
-      # See https://docs.github.com/en/actions/deployment/security-hardening-your-deployments/configuring-openid-connect-in-amazon-web-services#updating-your-github-actions-workflow
-      id-token: write
-
-      # Required for `actions/checkout`
-      contents: read
-
-      # required since guardian/actions-riff-raff@v3
-      pull-requests: write 
-
+    outputs:
+      artifact-id: ${{ steps.artifact.outputs.artifact-id }}
     steps:
-      # Seed the build number with last number from TeamCity.
-      # This env var is used by the JS, and SBT builds, and guardian/actions-riff-raff.
-      # Set the value early, rather than `buildNumberOffset` in guardian/actions-riff-raff, to ensure each usage has the same number.
-      # For some reason, it's not possible to mutate GITHUB_RUN_NUMBER, so set BUILD_NUMBER instead.
-      - name: Set BUILD_NUMBER environment variable
+      - name: Require access to the private platform template
+        env:
+          EXTERNAL_PR: >-
+            ${{ github.event_name == 'pull_request' &&
+              (github.event.pull_request.head.repo.full_name != github.repository ||
+               github.actor == 'dependabot[bot]') }}
+          HAS_PLATFORM_SSH_KEY: ${{ secrets.SMOKE_PLATFORM_SSH_KEY != '' }}
         run: |
-          LAST_TEAMCITY_BUILD=184
-          echo "BUILD_NUMBER=$(( $GITHUB_RUN_NUMBER + $LAST_TEAMCITY_BUILD ))" >> $GITHUB_ENV
+          if [[ $EXTERNAL_PR == true || $HAS_PLATFORM_SSH_KEY != true ]]; then
+            echo "::error::SMOKE_PLATFORM_SSH_KEY is required to fetch the private platform template. Fork and Dependabot PRs cannot run this smoke test."
+            exit 1
+          fi
 
       - uses: actions/checkout@v4
 
       - uses: guardian/setup-scala@v1
 
       - name: Scala Build
-        run: |
-          sbt clean compile test Debian/packageBin
+        run: sbt clean compile test Debian/packageBin
 
-      # Upload our build artifacts to Riff-Raff (well, S3)
+      - id: artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: path-manager-release-${{ github.run_attempt }}
+          path: path-manager/target/${{ env.PACKAGE_NAME }}
+          if-no-files-found: error
+          compression-level: 0
+
+      - name: Validate and record the release artifact ID
+        env:
+          ARTIFACT_ID: ${{ steps.artifact.outputs.artifact-id }}
+        run: |
+          if [[ ! $ARTIFACT_ID =~ ^[1-9][0-9]*$ ]]; then
+            echo 'Package upload did not return a valid artifact ID.' >&2
+            exit 1
+          fi
+          printf 'Release artifact ID: %s\n' "$ARTIFACT_ID" >> "$GITHUB_STEP_SUMMARY"
+
+  smoke:
+    name: Smoke test harness and release package
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      SMOKE_TEMPLATE: ${{ github.workspace }}/platform-template-source/cloudformation/composer-account/path-manager/cfn.yaml
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check out the pinned platform template
+        uses: actions/checkout@v4
+        with:
+          repository: guardian/editorial-tools-platform
+          ref: e00fac57b4126e6f842922c99e89e5be613ed8ca
+          ssh-key: ${{ secrets.SMOKE_PLATFORM_SSH_KEY }}
+          persist-credentials: false
+          path: platform-template-source
+          sparse-checkout: /cloudformation/composer-account/path-manager/cfn.yaml
+          sparse-checkout-cone-mode: false
+      - uses: guardian/setup-scala@v1
+      - name: Check formatting and run Scala harness tests
+        working-directory: smoke
+        run: sbt scalafmtCheckAll scalafmtSbtCheck test
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact-id }}
+          path: ${{ runner.temp }}/path-manager-release
+      - name: Smoke test the package
+        run: smoke/run.sh "$RUNNER_TEMP/path-manager-release/$PACKAGE_NAME"
+
+  publish:
+    name: Publish Path Manager
+    needs: [build, smoke]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact-id }}
+          path: ${{ runner.temp }}/path-manager-release
       - uses: guardian/actions-riff-raff@v4
         with:
           roleArn: ${{ secrets.GU_RIFF_RAFF_ROLE_ARN }}
           githubToken: ${{ secrets.GITHUB_TOKEN }}
           projectName: editorial-tools:path-manager
-          buildNumber: ${{ env.BUILD_NUMBER }}
+          buildNumberOffset: 184 # Continue numbering from TeamCity.
           configPath: riff-raff.yaml
           contentDirectories: |
             path-manager:
-              - path-manager/target/path-manager_0.1.0-SNAPSHOT_all.deb
+              - ${{ runner.temp }}/path-manager-release/${{ env.PACKAGE_NAME }}
+
+  # Preserve the existing check name while reporting the result of the whole pipeline.
+  CI:
+    needs: [build, smoke, publish]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check CI results
+        env:
+          BUILD_RESULT: ${{ needs.build.result }}
+          SMOKE_RESULT: ${{ needs.smoke.result }}
+          PUBLISH_RESULT: ${{ needs.publish.result }}
+        run: |
+          printf 'Build: %s; smoke: %s; publish: %s\n' \
+            "$BUILD_RESULT" "$SMOKE_RESULT" "$PUBLISH_RESULT"
+          [[ $BUILD_RESULT == success && $SMOKE_RESULT == success ]]
+          [[ $PUBLISH_RESULT == success || $PUBLISH_RESULT == skipped ]]
