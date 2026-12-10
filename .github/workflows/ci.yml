@@ -11,6 +11,9 @@ permissions:
 
 env:
   PACKAGE_NAME: path-manager_0.1.0-SNAPSHOT_all.deb
+  # Keep these as literals: scripts/with-platform-template.sh reads them.
+  PLATFORM_REF: e00fac57b4126e6f842922c99e89e5be613ed8ca
+  PLATFORM_TEMPLATE: cloudformation/composer-account/path-manager/cfn.yaml
 
 jobs:
   build:
@@ -62,19 +65,17 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    env:
-      SMOKE_TEMPLATE: ${{ github.workspace }}/platform-template-source/cloudformation/composer-account/path-manager/cfn.yaml
     steps:
       - uses: actions/checkout@v4
       - name: Check out the pinned platform template
         uses: actions/checkout@v4
         with:
           repository: guardian/editorial-tools-platform
-          ref: e00fac57b4126e6f842922c99e89e5be613ed8ca
+          ref: ${{ env.PLATFORM_REF }}
           ssh-key: ${{ secrets.SMOKE_PLATFORM_SSH_KEY }}
           persist-credentials: false
-          path: platform-template-source
-          sparse-checkout: /cloudformation/composer-account/path-manager/cfn.yaml
+          path: editorial-tools-platform
+          sparse-checkout: /${{ env.PLATFORM_TEMPLATE }}
           sparse-checkout-cone-mode: false
       - uses: guardian/setup-scala@v1
       - name: Check formatting and run Scala harness tests
@@ -85,7 +86,9 @@ jobs:
           artifact-ids: ${{ needs.build.outputs.artifact-id }}
           path: ${{ runner.temp }}/path-manager-release
       - name: Smoke test the package
-        run: smoke/run.sh "$RUNNER_TEMP/path-manager-release/$PACKAGE_NAME"
+        env:
+          SMOKE_TEMPLATE: ${{ github.workspace }}/editorial-tools-platform/${{ env.PLATFORM_TEMPLATE }}
+        run: ./scripts/test-smoke.sh "$RUNNER_TEMP/path-manager-release/$PACKAGE_NAME"
 
   publish:
     name: Publish Path Manager
