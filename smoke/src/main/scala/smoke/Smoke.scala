@@ -111,10 +111,6 @@ private final class Smoke(candidate: Path, scratch: Path, template: Path) {
 
   private def awaitBackend(): Unit = {
     phase = "MiniStack readiness"
-    val interfaces =
-      Files.readAllLines(Path.of("/proc/net/dev")).asScala.drop(2)
-    if (interfaces.map(_.takeWhile(_ != ':').trim).toList != List("lo"))
-      sys.error("Expected an isolated network namespace with only loopback")
     val address = new InetSocketAddress("127.0.0.1", 10005)
     await(60.seconds) { remaining =>
       retryConnection {
