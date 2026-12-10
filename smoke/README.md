@@ -66,12 +66,14 @@ and deployment are separate checks.
 
 ## CI publication gate
 
-The build uploads one package to GitHub Actions. The smoke and Riff-Raff
-publication jobs both download that same artifact by ID, and the download
-action validates the artifact archive digest by default. Publication requires
-the build, harness checks, and packaged smoke to succeed. The `CI` check reports
-the whole pipeline's result.
+Every run builds the package, runs the application and harness checks, and
+uploads the candidate. Pushes to `main`, manual runs, and same-repository PRs
+from actors other than Dependabot also run the packaged smoke. That job uses
+`SMOKE_PLATFORM_SSH_KEY`, the private half of a read-only deploy key for
+`guardian/editorial-tools-platform`, and fails if the key is missing.
 
-Set `SMOKE_PLATFORM_SSH_KEY` in Path Manager to the private half of a read-only
-deploy key for `guardian/editorial-tools-platform`. Fork and Dependabot PRs
-fail before the build because they cannot use the deploy key.
+Smoke and Riff-Raff publication download the same candidate by artifact ID.
+Publication requires a valid artifact ID and a successful packaged smoke.
+On eligible runs, the `CI` check requires build, smoke, and publication to
+succeed. Fork and Dependabot PRs skip packaged smoke and publication; `CI`
+reports their build result.
