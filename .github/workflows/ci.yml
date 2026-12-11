@@ -11,6 +11,9 @@ permissions:
 
 env:
   PACKAGE_NAME: path-manager_0.1.0-SNAPSHOT_all.deb
+  # Keep these as literals: scripts/with-platform-template.sh reads them.
+  PLATFORM_REF: e00fac57b4126e6f842922c99e89e5be613ed8ca
+  PLATFORM_TEMPLATE: cloudformation/composer-account/path-manager/cfn.yaml
 
 jobs:
   build:
@@ -18,26 +21,22 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       artifact-id: ${{ steps.artifact.outputs.artifact-id }}
+      smoke-eligible: >-
+        ${{ github.event_name != 'pull_request' ||
+            (github.event.pull_request.head.repo.full_name == github.repository &&
+             github.actor != 'dependabot[bot]' &&
+             github.event.pull_request.user.login != 'dependabot[bot]') }}
     steps:
-      - name: Require access to the private platform template
-        env:
-          EXTERNAL_PR: >-
-            ${{ github.event_name == 'pull_request' &&
-              (github.event.pull_request.head.repo.full_name != github.repository ||
-               github.actor == 'dependabot[bot]') }}
-          HAS_PLATFORM_SSH_KEY: ${{ secrets.SMOKE_PLATFORM_SSH_KEY != '' }}
-        run: |
-          if [[ $EXTERNAL_PR == true || $HAS_PLATFORM_SSH_KEY != true ]]; then
-            echo "::error::SMOKE_PLATFORM_SSH_KEY is required to fetch the private platform template. Fork and Dependabot PRs cannot run this smoke test."
-            exit 1
-          fi
-
       - uses: actions/checkout@v4
 
       - uses: guardian/setup-scala@v1
 
       - name: Scala Build
         run: sbt clean compile test Debian/packageBin
+
+      - name: Check formatting and run Scala harness tests
+        working-directory: smoke
+        run: sbt scalafmtCheckAll scalafmtSbtCheck test
 
       - id: artifact
         uses: actions/upload-artifact@v7
@@ -58,38 +57,46 @@ jobs:
           printf 'Release artifact ID: %s\n' "$ARTIFACT_ID" >> "$GITHUB_STEP_SUMMARY"
 
   smoke:
-    name: Smoke test harness and release package
+    name: Smoke test the release package
     needs: build
+    if: needs.build.outputs.smoke-eligible == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    env:
-      SMOKE_TEMPLATE: ${{ github.workspace }}/platform-template-source/cloudformation/composer-account/path-manager/cfn.yaml
     steps:
+      - name: Require access to the private platform template
+        env:
+          HAS_PLATFORM_SSH_KEY: ${{ secrets.SMOKE_PLATFORM_SSH_KEY != '' }}
+        run: |
+          if [[ $HAS_PLATFORM_SSH_KEY != true ]]; then
+            echo "::error::SMOKE_PLATFORM_SSH_KEY is required to fetch the private platform template."
+            exit 1
+          fi
+
       - uses: actions/checkout@v4
       - name: Check out the pinned platform template
         uses: actions/checkout@v4
         with:
           repository: guardian/editorial-tools-platform
-          ref: e00fac57b4126e6f842922c99e89e5be613ed8ca
+          ref: ${{ env.PLATFORM_REF }}
           ssh-key: ${{ secrets.SMOKE_PLATFORM_SSH_KEY }}
           persist-credentials: false
-          path: platform-template-source
-          sparse-checkout: /cloudformation/composer-account/path-manager/cfn.yaml
+          path: editorial-tools-platform
+          sparse-checkout: /${{ env.PLATFORM_TEMPLATE }}
           sparse-checkout-cone-mode: false
       - uses: guardian/setup-scala@v1
-      - name: Check formatting and run Scala harness tests
-        working-directory: smoke
-        run: sbt scalafmtCheckAll scalafmtSbtCheck test
       - uses: actions/download-artifact@v8
         with:
           artifact-ids: ${{ needs.build.outputs.artifact-id }}
           path: ${{ runner.temp }}/path-manager-release
       - name: Smoke test the package
-        run: smoke/run.sh "$RUNNER_TEMP/path-manager-release/$PACKAGE_NAME"
+        env:
+          SMOKE_TEMPLATE: ${{ github.workspace }}/editorial-tools-platform/${{ env.PLATFORM_TEMPLATE }}
+        run: ./scripts/test-smoke.sh "$RUNNER_TEMP/path-manager-release/$PACKAGE_NAME"
 
   publish:
     name: Publish Path Manager
     needs: [build, smoke]
+    if: needs.smoke.result == 'success' && needs.build.outputs.artifact-id != ''
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -121,10 +128,15 @@ jobs:
       - name: Check CI results
         env:
           BUILD_RESULT: ${{ needs.build.result }}
+          SMOKE_ELIGIBLE: ${{ needs.build.outputs.smoke-eligible }}
           SMOKE_RESULT: ${{ needs.smoke.result }}
           PUBLISH_RESULT: ${{ needs.publish.result }}
         run: |
-          printf 'Build: %s; smoke: %s; publish: %s\n' \
-            "$BUILD_RESULT" "$SMOKE_RESULT" "$PUBLISH_RESULT"
-          [[ $BUILD_RESULT == success && $SMOKE_RESULT == success ]]
-          [[ $PUBLISH_RESULT == success || $PUBLISH_RESULT == skipped ]]
+          printf 'Build: %s; smoke eligible: %s; smoke: %s; publish: %s\n' \
+            "$BUILD_RESULT" "$SMOKE_ELIGIBLE" "$SMOKE_RESULT" "$PUBLISH_RESULT"
+          [[ $BUILD_RESULT == success ]]
+          if [[ $SMOKE_ELIGIBLE == true ]]; then
+            [[ $SMOKE_RESULT == success && $PUBLISH_RESULT == success ]]
+          else
+            [[ $SMOKE_ELIGIBLE == false && $SMOKE_RESULT == skipped && $PUBLISH_RESULT == skipped ]]
+          fi
