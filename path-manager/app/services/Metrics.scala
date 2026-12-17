@@ -1,7 +1,7 @@
 package services
 
 import java.util.Date
-import java.util.concurrent.atomic.{AtomicLong, AtomicReference}
+import java.util.concurrent.atomic.AtomicLong
 
 import org.apache.pekko.actor.{Actor, ActorSystem, Props}
 import com.amazonaws.services.cloudwatch.model._
@@ -33,54 +33,13 @@ class Metrics(actorSystem: ActorSystem) {
 
 }
 
-class StopWatch {
-  val startTime = System.currentTimeMillis
-  def elapsed = System.currentTimeMillis - startTime
-}
-
 trait CloudWatchMetric {
   def flush(dimensions: Dimension*) :Seq[MetricDatum]
-}
-
-class TimingMetric(metricName: String) extends CloudWatchMetric {
-
-  private val _times = new AtomicReference[List[Long]](Nil)
-
-  def recordTimeSpent(durationInMillis: Long) = {
-    _times.set(durationInMillis :: _times.get())
-  }
-
-  def measure[T](block: => T) = {
-    val s = new StopWatch
-    val result = block
-    recordTimeSpent(s.elapsed)
-    result
-  }
-
-  override def flush(dimensions: Dimension*) = {
-    val timeData = _times.getAndSet(Nil)
-    if (timeData == Nil) {
-      Nil
-    } else {
-      val stats = new StatisticSet()
-        .withMaximum(timeData.max.toDouble)
-        .withMinimum(timeData.min.toDouble)
-        .withSum(timeData.sum.toDouble)
-        .withSampleCount(timeData.size.toDouble)
-      Seq(new MetricDatum()
-        .withMetricName(metricName)
-        .withStatisticValues(stats)
-        .withUnit(StandardUnit.Milliseconds)
-        .withTimestamp(new Date())
-        .withDimensions(dimensions: _*))
-    }
-  }
 }
 
 class CountMetric(metricName: String) extends CloudWatchMetric {
   val _count = new AtomicLong()
 
-  def recordCount(c: Long) = { _count.addAndGet(c) }
   def increment = { _count.incrementAndGet }
 
   override def flush(dimensions: Dimension*) = Seq(
