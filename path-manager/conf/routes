@@ -11,8 +11,6 @@ POST    /paths/:id                          controllers.PathManagerController.up
 DELETE  /paths/:id                          controllers.PathManagerController.deleteRecord(id: Long)
 
 GET     /showCurrentSequence                controllers.PathManagerController.showCurrentSequence
-GET     /updateIdSeq                        controllers.PathManagerController.showIdSeq
-POST    /updateIdSeq                        controllers.PathManagerController.updateIdSeq
 
 # Management
 GET     /management/healthcheck             controllers.ManagementController.healthCheck

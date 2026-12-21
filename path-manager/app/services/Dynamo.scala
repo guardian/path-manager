@@ -3,6 +3,7 @@ package services
 import com.amazonaws.auth.{AWSStaticCredentialsProvider, BasicAWSCredentials}
 import com.amazonaws.client.builder.AwsClientBuilder.EndpointConfiguration
 import com.amazonaws.services.dynamodbv2.document.{DynamoDB, Item}
+import com.amazonaws.services.dynamodbv2.document.spec.PutItemSpec
 import com.amazonaws.services.dynamodbv2.model._
 import com.amazonaws.services.dynamodbv2.{AmazonDynamoDB, AmazonDynamoDBClientBuilder}
 import play.api.Logging
@@ -18,7 +19,9 @@ object Dynamo extends AwsInstanceTags with Logging {
 
   lazy val stage: String = existingLocalStage.getOrElse(readTag("Stage").getOrElse("DEV"))
 
-  lazy val dynamoDb = new DynamoDB(
+  lazy val dynamoDb = new DynamoDB(client)
+
+  private[services] lazy val client: AmazonDynamoDB =
     if (deployed) {
       AmazonDynamoDBClientBuilder.standard().withRegion(AWS.region).build()
     } else {
@@ -35,7 +38,6 @@ object Dynamo extends AwsInstanceTags with Logging {
       }
       client
     }
-  )
 
   private lazy val sequenceTableName = s"$stage-pathManager-sequence"
   private lazy val pathsTableName = s"$stage-pathManager-paths"
@@ -63,9 +65,13 @@ object Dynamo extends AwsInstanceTags with Logging {
 
   private def initialiseSequences(client: AmazonDynamoDB) = {
     val table = new DynamoDB(client).getTable(sequenceTableName)
-    if (Option(table.getItem("sequenceName", "ids")).isEmpty){
+    try {
+      table.putItem(new PutItemSpec()
+        .withItem(new Item().withString("sequenceName", "ids").withLong("value", 2000000L))
+        .withConditionExpression("attribute_not_exists(sequenceName)"))
       logger.info("initialising id sequence")
-      table.putItem(new Item().withString("sequenceName", "ids").withLong("value", 2000000L))
+    } catch {
+      case _: ConditionalCheckFailedException => ()
     }
   }
 

@@ -24,14 +24,7 @@ To run the migrator put a copy of the jar on an r2 admin instance (or a GC2 inst
 ```
 
 This will read all the paths in the R2 db and send them to the the environment's pathmanager to insert them into dynamo.
-It will also bump the dynamo sequence to larger than the R2 one.
-
-If you only want to migrate the sequence run
-
-
-```
-    java -jar migrator.jar seq
-```
+The migrator no longer advances the Path Manager sequence. Before importing, coordinate with the Path Manager operators to ensure the imported IDs and newly allocated IDs cannot overlap.
 
 The recommended way to migrate the path data is to export the R2 data to a dynamo backup file
 

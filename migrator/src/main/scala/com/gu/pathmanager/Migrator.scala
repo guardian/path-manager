@@ -117,24 +117,6 @@ class Migrator(conf: MigratorConfiguration) {
     println("errors")
     errors foreach{error => println(s"\t$error")}
   }
-
-  def updateSequence: Unit = {
-    DB readOnly { implicit session =>
-      println("updating sequence...")
-      val r2Val = sql"select page_draft_seq.nextval as c from dual".map(rs => rs.int("c")).single().apply().get
-      val seqVal = pathManager.getCurrentSeqValue
-      println(s"current seq values: r2 -> $r2Val, dynamo -> $seqVal")
-
-      val desiredVal = Math.max(seqVal, r2Val + 10000) // use larger of current seq or R2 value + 20000 (to give us grace between migrating and cutting R2 over)
-      println(s"desired sequence value $desiredVal")
-      if (desiredVal != seqVal) {
-        pathManager.setCurrentSeqValue(desiredVal)
-        println("updated sequence value")
-      } else {
-        println("leaving sequence value alone")
-      }
-    }
-  }
 }
 
 object Importer {
@@ -178,20 +160,16 @@ object Migrator {
   }
 
   def runMigrations(args: Array[String], migrator: Migrator) = args.headOption match {
-    case Some("paths") => migrator.migratePaths
-    case Some("seq") => migrator.updateSequence
+    case Some("paths") | None => migrator.migratePaths
     case Some("export") => migrator.exportPaths
     case Some("exportDyn") => migrator.generateDynamoImportFile
     case Some("import") => Importer.importPaths
-    case _ => {
-      migrator.migratePaths
-      migrator.updateSequence
-    }
+    case Some(command) => throw new IllegalArgumentException(s"Unknown migration command: $command")
   }
 
   def requiresMigrator(args: Array[String]) = args.headOption match {
-    case Some("import") => false
-    case _ => true
+    case None | Some("paths" | "export" | "exportDyn") => true
+    case _ => false
   }
 
   def loadProperties = try {
