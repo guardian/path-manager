@@ -2,11 +2,12 @@ package services
 
 import com.amazonaws.services.dynamodbv2.document.spec.UpdateItemSpec
 import com.amazonaws.services.dynamodbv2.document.utils.ValueMap
-import com.amazonaws.services.dynamodbv2.document.{AttributeUpdate, Index, KeyAttribute, RangeKeyCondition}
-import com.amazonaws.services.dynamodbv2.model.{ConditionalCheckFailedException, ReturnValue}
+import com.amazonaws.services.dynamodbv2.document.{AttributeUpdate, Index, ItemUtils, KeyAttribute}
+import com.amazonaws.services.dynamodbv2.model.{ConditionalCheckFailedException, Put, ReturnValue, TransactWriteItem, TransactWriteItemsRequest, TransactionCanceledException}
 import model.PathRecord
 import play.api.Logging
 
+import java.util.UUID
 import scala.jdk.CollectionConverters._
 import scala.util.matching.Regex
 
@@ -33,29 +34,45 @@ object PathStore extends Logging {
     if (PathValidator.isInvalid(path)) {
       Left(s"invalid path [$path]")
     } else {
-      val existingPath = Option(Dynamo.pathsTable.getItem("path", path)).map(PathRecord(_))
+      // A failed registration leaves a gap in the sequence; the ID is never put back.
+      val id = IdentifierSequence.getNextId
+      val shortPath = ShortUrlEncoder.generateShortUrlPath(id)
+      if (path == shortPath) {
+        Left("canonical path matches the generated short path")
+      } else {
+        val pathRecord = PathRecord(path, id, CANONICAL_PATH_TYPE, system)
+        val shortRecord = PathRecord(shortPath, id, "short", system)
+        val records = List(pathRecord, shortRecord)
 
-      existingPath match {
-        case Some(pr) => {
-          logger.warn(s"Failed to register new path [$path], already claimed by id [${pr.identifier}]")
-          Left("path already in use")
-        }
-        case None => {
-          val id = IdentifierSequence.getNextId
-          logger.debug(s"generated id [$id] path [$path]")
-          val pathRecord = PathRecord(path, id, CANONICAL_PATH_TYPE, system)
-          val shortUrlPathRecord = PathRecord(ShortUrlEncoder.generateShortUrlPath(id), id, "short", system)
-
-          putPathItem(pathRecord)
-          logger.debug(s"Adding new short url record for [$id]. short path[${shortUrlPathRecord.path }]")
-          Dynamo.pathsTable.putItem(shortUrlPathRecord.asDynamoItem)
-
+        // The short path is keyed by ID, so this also guards against reusing a claimed ID.
+        try {
+          Dynamo.client.transactWriteItems(new TransactWriteItemsRequest()
+            .withTransactItems(putNewPath(pathRecord), putNewPath(shortRecord))
+            .withClientRequestToken(UUID.randomUUID().toString))
           logger.debug(s"Registered path [$path] for id [$id] successfully")
-          Right(List(pathRecord, shortUrlPathRecord).groupBy(_.`type`))
+          Right(records.groupBy(_.`type`))
+        } catch {
+          case e: TransactionCanceledException if conditionFailed(e, 0) =>
+            logger.warn(s"Failed to register new path [$path], already in use")
+            Left("path already in use")
+          case e: TransactionCanceledException if conditionFailed(e, 1) =>
+            logger.warn(s"Failed to register new path [$path], generated short path [$shortPath] for id [$id] already in use")
+            Left("generated short path already in use")
         }
       }
     }
   }
+
+  private def putNewPath(record: PathRecord): TransactWriteItem =
+    new TransactWriteItem().withPut(new Put()
+      .withTableName(Dynamo.pathsTable.getTableName)
+      .withItem(ItemUtils.toAttributeValues(record.asDynamoItem))
+      .withConditionExpression("attribute_not_exists(#path)")
+      .withExpressionAttributeNames(Map("#path" -> "path").asJava))
+
+  private def conditionFailed(error: TransactionCanceledException, item: Int): Boolean =
+    Option(error.getCancellationReasons).flatMap(_.asScala.lift(item))
+      .exists(_.getCode == "ConditionalCheckFailed")
 
   def registerCanonical(proposedPathRecord: PathRecord) = {
 

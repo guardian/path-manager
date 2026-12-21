@@ -3,6 +3,8 @@ project/boot/
 
 .idea/
 .idea_modules/
+/.bloop/
+/.metals/
 dynamo/
 node_modules/
 

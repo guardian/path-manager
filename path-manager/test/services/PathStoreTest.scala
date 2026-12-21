@@ -5,6 +5,10 @@ import org.scalatest.matchers.should.Matchers._
 import org.scalatestplus.play._
 import org.scalatest.BeforeAndAfterEach
 
+import java.util.UUID
+import scala.concurrent.duration._
+import scala.concurrent.{Await, Future, blocking}
+
 class PathStoreTest extends PlaySpec with BeforeAndAfterEach {
 
   val CANONICAL = "canonical"
@@ -31,6 +35,55 @@ class PathStoreTest extends PlaySpec with BeforeAndAfterEach {
         _.path shouldBe firstPath
       )
 
+    }
+
+    "leave both existing mappings intact when an allocated ID is already registered" in {
+      val id = IdentifierSequence.getCurrentId + 1
+      val existing = PathRecord(firstPath, id, CANONICAL, system)
+      PathStore.registerCanonical(existing) shouldBe Symbol("right")
+      val shortPath = ShortUrlEncoder.generateShortUrlPath(id)
+      val short = PathRecord(shortPath, id, "short", system)
+      val rejectedPath = s"test/collision/${UUID.randomUUID()}"
+
+      PathStore.registerNew(rejectedPath, "other-system") shouldBe Left("generated short path already in use")
+
+      PathStore.getPathDetails(firstPath) shouldBe Some(existing)
+      PathStore.getPathDetails(shortPath) shouldBe Some(short)
+      PathStore.getPathDetails(rejectedPath) shouldBe None
+      PathStore.getPathsById(id) shouldBe Map(CANONICAL -> List(existing), "short" -> List(short))
+    }
+
+    "leave no short path behind when the canonical path is already registered" in {
+      PathStore.registerNew(firstPath, system) shouldBe Symbol("right")
+      val existing = PathStore.getPathDetails(firstPath)
+      val nextShortPath = ShortUrlEncoder.generateShortUrlPath(IdentifierSequence.getCurrentId + 1)
+
+      PathStore.registerNew(firstPath, "other-system") shouldBe Left("path already in use")
+
+      PathStore.getPathDetails(firstPath) shouldBe existing
+      PathStore.getPathDetails(nextShortPath) shouldBe None
+    }
+
+    "register distinct IDs and complete mappings under concurrent allocation" in {
+      import scala.concurrent.ExecutionContext.Implicits.global
+
+      val prefix = s"test/concurrent/${UUID.randomUUID()}"
+      val registrations = (1 to 8).map { number =>
+        Future(blocking(PathStore.registerNew(s"$prefix/$number", system)))
+      }
+      val records = Await.result(Future.sequence(registrations), 30.seconds).map {
+        _.fold(error => fail(error), identity)
+      }
+      val ids = records.map(_("canonical").head.identifier)
+      ids.distinct should have size registrations.size
+      records.foreach { byType =>
+        val canonical = byType("canonical").head
+        val short = byType("short").head
+        short.path shouldBe ShortUrlEncoder.generateShortUrlPath(canonical.identifier)
+        short.identifier shouldBe canonical.identifier
+        PathStore.getPathDetails(canonical.path) shouldBe Some(canonical)
+        PathStore.getPathDetails(short.path) shouldBe Some(short)
+      }
     }
 
     "support updating an existing path entry with a new canonical path" in {

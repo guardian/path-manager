@@ -1,6 +1,5 @@
 package controllers
 
-import com.amazonaws.services.dynamodbv2.model.ConditionalCheckFailedException
 import model.PathRecord
 import play.api.Logging
 import play.api.libs.json.{JsValue, Json}
@@ -130,24 +129,6 @@ class PathManagerController(override val controllerComponents: ControllerCompone
     } else {
       argoOk(Json.toJson(paths))
     }
-  }
-
-  // debug endpoints...
-
-  def showIdSeq = Action {
-    val currentId = IdentifierSequence.getCurrentId
-
-    Ok(views.html.Application.updateIdSeq(currentId))
-  }
-
-  def updateIdSeq = Action { request =>
-    val submission = request.body.asFormUrlEncoded.get
-    val newSeqNo = submission("val").map(_.toLong).head
-
-    IdentifierSequence.setCurrentId(newSeqNo)
-    val currentId = IdentifierSequence.getCurrentId
-
-    Ok(s"$currentId")
   }
 
   def showCurrentSequence = Action {
